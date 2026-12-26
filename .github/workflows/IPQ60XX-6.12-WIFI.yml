@@ -175,6 +175,7 @@ jobs:
           **This is OpenWrt Firmware for ${{ env.FIRMWARE_TAG }}**
           ### 📒 固件信息(WIFI)
           - 京东云 RE-CS-02 和 RE-SS-01，内核 6.12，支持 WiFi 和有线 NSS
+          - 全新刷机或恢复出厂后 WiFi 默认关闭。请通过 LAN 口登录 LuCI，为各频段设置加密和密码后再启用。保留配置升级沿用原无线设置。
           - 💻 这是 ${{ env.FIRMWARE_TAG }} 平台使用的 OpenWrt 固件
           - ⚽ 固件源码: ${{ env.REPO_URL }}
           - 💝 源码分支: ${{ env.REPO_BRANCH }}
