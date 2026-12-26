@@ -117,6 +117,7 @@ jobs:
         cd $OPENWRT_PATH
         make defconfig
         grep -qx 'CONFIG_ALL_KMODS=y' .config || { echo "::error::CONFIG_ALL_KMODS 未生效"; exit 1; }
+        grep -qx 'CONFIG_SDK=y' .config || { echo "::error::CONFIG_SDK 未生效"; exit 1; }
         make download -j8
         find dl -size -1024c -exec ls -l {} \;
         find dl -size -1024c -exec rm -f {} \;
@@ -148,12 +149,15 @@ jobs:
         cd $OPENWRT_PATH/bin/targets/*/*
         cat sha256sums
         echo "VERSION_KERNEL=$(find -type f -name "*.manifest" -exec grep -oP '^kernel - \K.*?(?=~|-\d+-)' {} \;)" >> $GITHUB_ENV
+        sdk=( *-sdk-*.tar.* )
+        [[ -s "${sdk[0]}" ]] || { echo "::error::未找到有效的 SDK 压缩包"; exit 1; }
+        git -C "$OPENWRT_PATH" rev-parse HEAD > source.commit
         cp $OPENWRT_PATH/.config build.config
         mv -f $OPENWRT_PATH/bin/packages/*/*/*.apk packages
         dirs=(packages)
         if [ -d kmods ]; then dirs+=(kmods); fi
         tar -zcf Packages.tar.gz "${dirs[@]}"
-        rm -rf "${dirs[@]}" feeds.buildinfo version.buildinfo
+        rm -rf "${dirs[@]}"
         echo "FIRMWARE_PATH=$PWD" >> $GITHUB_ENV
 
     - name: Upload Firmware To Artifact(将固件上传到Artifact)
