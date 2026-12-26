@@ -12,6 +12,14 @@
 - 源码：[immortalwrt](https://github.com/immortalwrt/immortalwrt)
 - 云编译来源：https://github.com/haiibo/OpenWrt
 
+## 京东云 CS-02 和 SS-01 的 APK 软件源
+
+`IPQ60XX-6.12-WIFI` 使用 GitHub Actions Secrets 中的 `OPENWRT_APK_PRIVATE_KEY` 签名，使用 `OBS_AK` 和 `OBS_SK` 上传到华为云 OBS 北京四的 `zs-openwrt-ci` 桶。
+
+每次构建共用一个签名索引，路径为 `openwrt/ipq60xx/<run_id>-<run_attempt>/packages.adb`。先上传 APK，再上传索引。上传账号只需该前缀的 `PutObject` 权限。请通过[桶策略](https://support.huaweicloud.com/perms-cfg-obs/obs_40_0004.html)允许匿名读取该前缀下的对象（`GetObject`），无需开放列桶或匿名写入权限。仍在使用的固件需要保留对应目录。
+
+固件会在 `/etc/apk/repositories.d/obs.list` 中添加本次构建的软件源，原有软件源仍保留。运行 `apk update` 即可刷新索引。对应 Release 也提供 `obs.list`，保留配置升级时可用它核对当前地址。
+
 ## 固件下载 [![](https://img.shields.io/badge/-编译状态及下载链接-FFFFFF.svg)](#固件下载-)
 点击下表中 [![](https://img.shields.io/badge/下载-链接-blueviolet.svg?style=flat&logo=hack-the-box)](https://github.com/haiibo/OpenWrt/releases) 即可跳转到该设备固件下载页面
 | 平台+设备名称 | 固件编译状态 | 配置文件 | 固件下载 |

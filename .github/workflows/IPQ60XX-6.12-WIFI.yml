@@ -15,6 +15,9 @@ env:
   UPLOAD_BIN_DIR: false
   FIRMWARE_RELEASE: true
   FIRMWARE_TAG: IPQ60XX-6.12-WIFI
+  OBS_BUCKET: zs-openwrt-ci
+  OBS_ENDPOINT: obs.cn-north-4.myhuaweicloud.com
+  OBS_PREFIX: openwrt/ipq60xx/${{ github.run_id }}-${{ github.run_attempt }}
   TZ: Asia/Shanghai
 
 jobs:
@@ -75,6 +78,7 @@ jobs:
         make defconfig > /dev/null 2>&1
         SOURCE_REPO="$(echo $REPO_URL | awk -F '/' '{print $(NF)}')"
         echo "SOURCE_REPO=$SOURCE_REPO" >> $GITHUB_ENV
+        echo "FEED_URL=https://$OBS_BUCKET.$OBS_ENDPOINT/$OBS_PREFIX/packages.adb" >> "$GITHUB_ENV"
         DEVICE_TARGET=$(cat .config | grep CONFIG_TARGET_BOARD | awk -F '"' '{print $2}')
         echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_ENV
         DEVICE_SUBTARGET=$(cat .config | grep CONFIG_TARGET_SUBTARGET | awk -F '"' '{print $2}')
@@ -102,6 +106,8 @@ jobs:
       run: |
         [ -e files ] && mv files $OPENWRT_PATH/files
         [ -e $CONFIG_FILE ] && mv $CONFIG_FILE $OPENWRT_PATH/.config
+        mkdir -p "$OPENWRT_PATH/files/etc/apk/repositories.d"
+        printf '%s\n' "$FEED_URL" > "$OPENWRT_PATH/files/etc/apk/repositories.d/obs.list"
         chmod +x $DIY_SCRIPT
         cd $OPENWRT_PATH
         $GITHUB_WORKSPACE/$DIY_SCRIPT
@@ -144,6 +150,13 @@ jobs:
         test -s bin/targets/*/*/packages/packages.adb
         find bin/targets bin/packages -type f \( -name '*.apk' -o -name packages.adb \) \
           -exec staging_dir/host/bin/apk verify -q --keys-dir "$GITHUB_WORKSPACE/keys/apk" {} +
+        # 两台设备共享一个索引。硬链接保留原始目录，供 Release 离线包使用。
+        feed="$GITHUB_WORKSPACE/obs-feed"
+        mkdir "$feed"
+        find bin/targets bin/packages -type f -name '*.apk' -exec ln -t "$feed" -- {} +
+        staging_dir/host/bin/apk mkndx --keys-dir "$GITHUB_WORKSPACE/keys/apk" \
+          --sign "$key" --output "$feed/packages.adb" "$feed"/*.apk
+        staging_dir/host/bin/apk verify --keys-dir "$GITHUB_WORKSPACE/keys/apk" "$feed/packages.adb"
         echo "status=success" >> $GITHUB_OUTPUT
         echo "DATE=$(date +"%Y-%m-%d %H:%M:%S")" >> $GITHUB_ENV
         echo "FILE_DATE=$(date +"%Y.%m.%d")" >> $GITHUB_ENV
@@ -169,6 +182,7 @@ jobs:
         [[ -s "${sdk[0]}" ]] || { echo "::error::未找到有效的 SDK 压缩包"; exit 1; }
         git -C "$OPENWRT_PATH" rev-parse HEAD > source.commit
         cp $OPENWRT_PATH/.config build.config
+        cp "$OPENWRT_PATH/files/etc/apk/repositories.d/obs.list" .
         # 保留每个 feed 的 packages.adb 和对应的 APK。
         mv "$OPENWRT_PATH/bin/packages" feeds
         dirs=(packages feeds)
@@ -176,6 +190,17 @@ jobs:
         tar -zcf Packages.tar.gz "${dirs[@]}"
         rm -rf "${dirs[@]}"
         echo "FIRMWARE_PATH=$PWD" >> $GITHUB_ENV
+
+    - name: Install Huawei Cloud OBS SDK
+      run: |
+        python3 -m venv "$RUNNER_TEMP/obs-venv"
+        "$RUNNER_TEMP/obs-venv/bin/python" -m pip install esdk-obs-python==3.26.6
+
+    - name: Publish signed APK feed to OBS
+      env:
+        OBS_AK: ${{ secrets.OBS_AK }}
+        OBS_SK: ${{ secrets.OBS_SK }}
+      run: '"$RUNNER_TEMP/obs-venv/bin/python" -I scripts/obs-feed.py'
 
     - name: Upload Firmware To Artifact(将固件上传到Artifact)
       if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE != 'true'
@@ -197,6 +222,7 @@ jobs:
           **This is OpenWrt Firmware for ${{ env.FIRMWARE_TAG }}**
           ### 📒 固件信息(WIFI)
           - 京东云 RE-CS-02 和 RE-SS-01，内核 6.12，支持 WiFi 和有线 NSS
+          - [本次构建的 APK 软件源](${{ env.FEED_URL }}) 已写入 `/etc/apk/repositories.d/obs.list`
           - 全新刷机或恢复出厂后 WiFi 默认关闭。请通过 LAN 口登录 LuCI，为各频段设置加密和密码后再启用。保留配置升级沿用原无线设置。
           - 💻 这是 ${{ env.FIRMWARE_TAG }} 平台使用的 OpenWrt 固件
           - ⚽ 固件源码: ${{ env.REPO_URL }}
