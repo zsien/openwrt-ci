@@ -1,0 +1,4 @@
+# Only the APK public key belongs in version control.
+/keys/apk/*
+!/keys/apk/public-key.pem
+private-key.pem
