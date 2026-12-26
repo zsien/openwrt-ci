@@ -6,8 +6,8 @@ on:
     - cron: 0 19 * * *
 
 env:
-  REPO_URL: https://github.com/LiBwrt/openwrt-6.x.git
-  REPO_BRANCH: main-nss
+  REPO_URL: https://github.com/LiBwrt/LibWrt.git
+  REPO_BRANCH: 25.12-nss
   CONFIG_FILE: configs/ipq60xx-6.12-wifi.config
   DIY_SCRIPT: libwrt.sh
   CLASH_KERNEL: amd64
@@ -112,6 +112,7 @@ jobs:
         make defconfig
         grep -qx 'CONFIG_ALL_KMODS=y' .config || { echo "::error::CONFIG_ALL_KMODS 未生效"; exit 1; }
         grep -qx 'CONFIG_SDK=y' .config || { echo "::error::CONFIG_SDK 未生效"; exit 1; }
+        grep -qx 'CONFIG_USE_APK=y' .config || { echo "::error::APK 未启用"; exit 1; }
         make download -j8
         find dl -size -1024c -exec ls -l {} \;
         find dl -size -1024c -exec rm -f {} \;
@@ -142,7 +143,7 @@ jobs:
       run: |
         cd $OPENWRT_PATH/bin/targets/*/*
         cat sha256sums
-        echo "VERSION_KERNEL=$(find -type f -name "*.manifest" -exec grep -oP '^kernel - \K.*?(?=~|-\d+-)' {} \;)" >> $GITHUB_ENV
+        awk '$1 == "kernel" {print "VERSION_KERNEL=" $NF; exit}' ./*.manifest >> "$GITHUB_ENV"
         sdk=( *-sdk-*.tar.* )
         [[ -s "${sdk[0]}" ]] || { echo "::error::未找到有效的 SDK 压缩包"; exit 1; }
         git -C "$OPENWRT_PATH" rev-parse HEAD > source.commit
@@ -173,7 +174,7 @@ jobs:
         body: |
           **This is OpenWrt Firmware for ${{ env.FIRMWARE_TAG }}**
           ### 📒 固件信息(WIFI)
-          - 带WIFI带有线NSS的6.12内核固件
+          - 京东云 RE-CS-02 和 RE-SS-01，内核 6.12，支持 WiFi 和有线 NSS
           - 💻 这是 ${{ env.FIRMWARE_TAG }} 平台使用的 OpenWrt 固件
           - ⚽ 固件源码: ${{ env.REPO_URL }}
           - 💝 源码分支: ${{ env.REPO_BRANCH }}
