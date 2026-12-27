@@ -15,7 +15,7 @@ env:
   CCACHE_COMPILERCHECK: content
   UPLOAD_BIN_DIR: false
   FIRMWARE_RELEASE: true
-  FIRMWARE_TAG: IPQ60XX-6.12-WIFI
+  FIRMWARE_TAG: IPQ60XX-6.12-WIFI-${{ github.run_id }}-${{ github.run_attempt }}
   OBS_BUCKET: zs-openwrt-ci
   OBS_ENDPOINT: obs.cn-north-4.myhuaweicloud.com
   OBS_PREFIX: openwrt/ipq60xx/${{ github.run_id }}-${{ github.run_attempt }}
@@ -91,6 +91,7 @@ jobs:
         cd $OPENWRT_PATH
         ./scripts/feeds update -a
         git clone --depth 1 https://github.com/sbwml/openwrt_pkgs.git package/new/custom
+        git -C package/new/custom rev-parse HEAD > "$RUNNER_TEMP/custom.commit"
         mv package/new/custom/luci-app-netspeedtest  package/new
         mv package/new/custom/speedtest-cli package/new
         rm -rf package/new/custom
@@ -109,6 +110,13 @@ jobs:
     - name: Finalize Configuration(确认编译配置)
       run: |
         cd $OPENWRT_PATH
+        # 仅用精简配置查询设备专属包及依赖。实际编译两阶段共用完整配置。
+        cp .config "$RUNNER_TEMP/full.config"
+        sed -i '/^CONFIG_ALL_KMODS=y$/d; /^CONFIG_PACKAGE_.*=m$/{ /athena-led/!d; }' .config
+        make defconfig
+        device_dirs=$(make -s val.package-m)
+        echo "FIRMWARE_DIRS=package/builddirs-default=. \$(sort \$(package-y) $device_dirs)" >> "$GITHUB_ENV"
+        cp "$RUNNER_TEMP/full.config" .config
         make defconfig
         grep -qx 'CONFIG_CCACHE=y' .config || { echo "::error::CONFIG_CCACHE 未生效"; exit 1; }
         grep -qx 'CONFIG_ALL_KMODS=y' .config || { echo "::error::CONFIG_ALL_KMODS 未生效"; exit 1; }
@@ -132,7 +140,7 @@ jobs:
     - name: Download DL Package(下载DL软件包)
       run: |
         cd "$OPENWRT_PATH"
-        make download -j8
+        make download -j8 "$FIRMWARE_DIRS"
         find dl -size -1024c -exec ls -l {} \;
         find dl -size -1024c -exec rm -f {} \;
 
@@ -173,34 +181,76 @@ jobs:
       env:
         APK_PRIVATE_KEY: ${{ secrets.OPENWRT_APK_PRIVATE_KEY }}
       run: |
-        cd "$OPENWRT_PATH"
-        : "${APK_PRIVATE_KEY:?请设置 OPENWRT_APK_PRIVATE_KEY}"
-        key=$(mktemp "$RUNNER_TEMP/apk-key.XXXXXXXX")
-        trap 'rm -f "$key"' EXIT
-        printf '%s\n' "$APK_PRIVATE_KEY" > "$key"
-        unset APK_PRIVATE_KEY
-        openssl pkey -in "$key" -passin pass: -pubout -out public-key.pem
-        cmp -s public-key.pem "$GITHUB_WORKSPACE/keys/apk/public-key.pem" || {
-          echo "::error::APK 私钥与仓库公钥不匹配"
-          exit 1
-        }
-        ln -s "$key" private-key.pem
-        trap 'rm -f private-key.pem "$key"' EXIT
+        source scripts/apk-signing.sh
         echo -e "$(nproc) thread compile"
-        make -j"$(nproc)" V=w || make -j1 V=s
-        test -s bin/targets/*/*/packages/packages.adb
-        find bin/targets bin/packages -type f \( -name '*.apk' -o -name packages.adb \) \
-          -exec staging_dir/host/bin/apk verify -q --keys-dir "$GITHUB_WORKSPACE/keys/apk" {} +
-        # 两台设备共享一个索引。硬链接保留原始目录，供 Release 离线包使用。
-        feed="$GITHUB_WORKSPACE/obs-feed"
-        mkdir "$feed"
-        find bin/targets bin/packages -type f -name '*.apk' -exec ln -t "$feed" -- {} +
-        staging_dir/host/bin/apk mkndx --keys-dir "$GITHUB_WORKSPACE/keys/apk" \
-          --sign "$key" --output "$feed/packages.adb" "$feed"/*.apk
-        staging_dir/host/bin/apk verify --keys-dir "$GITHUB_WORKSPACE/keys/apk" "$feed/packages.adb"
+        make -j"$(nproc)" V=w "$FIRMWARE_DIRS" || make -j1 V=s "$FIRMWARE_DIRS"
         echo "status=success" >> $GITHUB_OUTPUT
         echo "DATE=$(date +"%Y-%m-%d %H:%M:%S")" >> $GITHUB_ENV
         echo "FILE_DATE=$(date +"%Y.%m.%d")" >> $GITHUB_ENV
+
+    - name: Organize Files(整理文件)
+      if: steps.compile.outputs.status == 'success'
+      run: |
+        cd $OPENWRT_PATH/bin/targets/*/*
+        cat sha256sums
+        awk '$1 == "kernel" {print "VERSION_KERNEL=" $NF; exit}' ./*.manifest >> "$GITHUB_ENV"
+        sdk=( *-sdk-*.tar.* )
+        [[ -s "${sdk[0]}" ]] || { echo "::error::未找到有效的 SDK 压缩包"; exit 1; }
+        git -C "$OPENWRT_PATH" rev-parse HEAD > source.commit
+        cp $OPENWRT_PATH/.config build.config
+        cp "$OPENWRT_PATH/files/etc/apk/repositories.d/obs.list" .
+        mkdir "$GITHUB_WORKSPACE/firmware"
+        cp "$GITHUB_WORKSPACE/keys/apk/public-key.pem" "$GITHUB_WORKSPACE/firmware/"
+        find . -maxdepth 1 -type f -exec ln -t "$GITHUB_WORKSPACE/firmware" -- {} +
+        echo "FIRMWARE_PATH=$GITHUB_WORKSPACE/firmware" >> "$GITHUB_ENV"
+
+    - name: Save SDK package sources(保存软件包及 feeds 快照)
+      run: |
+        cd "$OPENWRT_PATH"
+        {
+          echo "openwrt_pkgs $(cat "$RUNNER_TEMP/custom.commit")"
+          echo "athena-led $(git -C package/luci-app-athena-led rev-parse HEAD)"
+          for repo in feeds/*/.git; do
+            dir=${repo%/.git}
+            echo "${dir##*/} $(git -C "$dir" rev-parse HEAD)"
+          done
+        } > "$FIRMWARE_PATH/feeds.lock"
+        # 仅保存编译配方、补丁和原有相对链接。SDK 自带工具链和内核模块。
+        tar --zstd --exclude=.git --exclude='feeds/*.tmp' -cf "$FIRMWARE_PATH/package-sources.tar.zst" package feeds
+        cd "$FIRMWARE_PATH"
+        sha256sum *-sdk-*.tar.* package-sources.tar.zst public-key.pem feeds.lock source.commit build.config obs.list > sdk.sha256
+
+    - name: Upload Firmware To Artifact(将固件上传到Artifact)
+      if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE != 'true'
+      uses: actions/upload-artifact@main
+      with:
+        name: ${{ env.SOURCE_REPO }}-firmware-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.FILE_DATE }}
+        path: ${{ env.FIRMWARE_PATH }}
+
+    - name: Upload Firmware To Release(发布固件)
+      if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
+      uses: ncipollo/release-action@v1
+      with:
+        name: R${{ env.DATE }} for ${{ env.FIRMWARE_TAG }}
+        artifactErrorsFailBuild: true
+        tag: ${{ env.FIRMWARE_TAG }}
+        token: ${{ secrets.GITHUB_TOKEN }}
+        artifacts: ${{ env.FIRMWARE_PATH }}/*
+        body: |
+          **This is OpenWrt Firmware for ${{ env.FIRMWARE_TAG }}**
+          ### 📒 固件信息(WIFI)
+          - 京东云 RE-CS-02 和 RE-SS-01，内核 6.12，支持 WiFi 和有线 NSS
+          - [本次构建的 APK 软件源](${{ env.FEED_URL }}) 已写入 `/etc/apk/repositories.d/obs.list`，运行 `IPQ60XX-Packages` 并上传后可用。
+          - 全新刷机或恢复出厂后 WiFi 默认关闭。请通过 LAN 口登录 LuCI，为各频段设置加密和密码后再启用。保留配置升级沿用原无线设置。
+          - 💻 这是 ${{ env.FIRMWARE_TAG }} 平台使用的 OpenWrt 固件
+          - ⚽ 固件源码: ${{ env.REPO_URL }}
+          - 💝 源码分支: ${{ env.REPO_BRANCH }}
+          - 🌐 默认地址: 192.168.1.1
+          - 🔑 默认密码: password
+          ### 🧊 固件版本
+          - 固件内核版本：${{ env.VERSION_KERNEL }}
+          - 固件编译前最后一次➦[主源码](${{ env.REPO_URL }})更新记录
+          - ${{ env.VERSION_INFO }}
 
     - name: Show ccache Statistics(显示编译缓存命中率)
       if: "!cancelled() && steps.build_toolchain.outcome == 'success'"
@@ -225,65 +275,3 @@ jobs:
       with:
         name: ${{ env.SOURCE_REPO }}-bin-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.FILE_DATE }}
         path: ${{ env.OPENWRT_PATH }}/bin
-
-    - name: Organize Files(整理文件)
-      if: steps.compile.outputs.status == 'success'
-      run: |
-        cd $OPENWRT_PATH/bin/targets/*/*
-        cat sha256sums
-        awk '$1 == "kernel" {print "VERSION_KERNEL=" $NF; exit}' ./*.manifest >> "$GITHUB_ENV"
-        sdk=( *-sdk-*.tar.* )
-        [[ -s "${sdk[0]}" ]] || { echo "::error::未找到有效的 SDK 压缩包"; exit 1; }
-        git -C "$OPENWRT_PATH" rev-parse HEAD > source.commit
-        cp $OPENWRT_PATH/.config build.config
-        cp "$OPENWRT_PATH/files/etc/apk/repositories.d/obs.list" .
-        # 保留每个 feed 的 packages.adb 和对应的 APK。
-        mv "$OPENWRT_PATH/bin/packages" feeds
-        dirs=(packages feeds)
-        if [ -d kmods ]; then dirs+=(kmods); fi
-        tar -zcf Packages.tar.gz "${dirs[@]}"
-        rm -rf "${dirs[@]}"
-        echo "FIRMWARE_PATH=$PWD" >> $GITHUB_ENV
-
-    - name: Install Huawei Cloud OBS SDK
-      run: |
-        python3 -m venv "$RUNNER_TEMP/obs-venv"
-        "$RUNNER_TEMP/obs-venv/bin/python" -m pip install esdk-obs-python==3.26.6
-
-    - name: Publish signed APK feed to OBS
-      env:
-        OBS_AK: ${{ secrets.OBS_AK }}
-        OBS_SK: ${{ secrets.OBS_SK }}
-      run: '"$RUNNER_TEMP/obs-venv/bin/python" -I scripts/obs-feed.py'
-
-    - name: Upload Firmware To Artifact(将固件上传到Artifact)
-      if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE != 'true'
-      uses: actions/upload-artifact@main
-      with:
-        name: ${{ env.SOURCE_REPO }}-firmware-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.FILE_DATE }}
-        path: ${{ env.FIRMWARE_PATH }}
-
-    - name: Upload Firmware To Release(发布固件)
-      if: steps.compile.outputs.status == 'success' && env.FIRMWARE_RELEASE == 'true'
-      uses: ncipollo/release-action@v1
-      with:
-        name: R${{ env.DATE }} for ${{ env.FIRMWARE_TAG }}
-        allowUpdates: true
-        tag: ${{ env.FIRMWARE_TAG }}
-        token: ${{ secrets.GITHUB_TOKEN }}
-        artifacts: ${{ env.FIRMWARE_PATH }}/*
-        body: |
-          **This is OpenWrt Firmware for ${{ env.FIRMWARE_TAG }}**
-          ### 📒 固件信息(WIFI)
-          - 京东云 RE-CS-02 和 RE-SS-01，内核 6.12，支持 WiFi 和有线 NSS
-          - [本次构建的 APK 软件源](${{ env.FEED_URL }}) 已写入 `/etc/apk/repositories.d/obs.list`
-          - 全新刷机或恢复出厂后 WiFi 默认关闭。请通过 LAN 口登录 LuCI，为各频段设置加密和密码后再启用。保留配置升级沿用原无线设置。
-          - 💻 这是 ${{ env.FIRMWARE_TAG }} 平台使用的 OpenWrt 固件
-          - ⚽ 固件源码: ${{ env.REPO_URL }}
-          - 💝 源码分支: ${{ env.REPO_BRANCH }}
-          - 🌐 默认地址: 192.168.1.1
-          - 🔑 默认密码: password
-          ### 🧊 固件版本
-          - 固件内核版本：${{ env.VERSION_KERNEL }}
-          - 固件编译前最后一次➦[主源码](${{ env.REPO_URL }})更新记录
-          - ${{ env.VERSION_INFO }}

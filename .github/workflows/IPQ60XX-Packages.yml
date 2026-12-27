@@ -1,0 +1,142 @@
+name: IPQ60XX-Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 固件 Release 标签（IPQ60XX-6.12-WIFI-运行编号-尝试次数）
+        required: true
+        type: string
+      packages:
+        description: 软件包名，用空格分隔（例如 sing-box vlmcsd luci-app-sqm）
+        required: true
+        type: string
+      upload_obs:
+        description: 合并到该固件的 Release 离线包并发布到 OBS
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ipq60xx-packages-${{ inputs.release }}
+  cancel-in-progress: false
+
+env:
+  FIRMWARE_TAG: ${{ inputs.release }}
+  REQUESTED_PACKAGES: ${{ inputs.packages }}
+  OBS_BUCKET: zs-openwrt-ci
+  OBS_ENDPOINT: obs.cn-north-4.myhuaweicloud.com
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Download matching SDK and sources(下载指定版本的 SDK 和包源码)
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        [[ "$FIRMWARE_TAG" =~ ^IPQ60XX-6\.12-WIFI-([0-9]+-[0-9]+)$ ]] || exit 1
+        prefix="openwrt/ipq60xx/${BASH_REMATCH[1]}"
+        echo "OBS_PREFIX=$prefix" >> "$GITHUB_ENV"
+        mkdir release
+        gh release download "$FIRMWARE_TAG" -D release -p '*-sdk-*.tar.*' -p package-sources.tar.zst \
+          -p sdk.sha256 -p public-key.pem -p feeds.lock -p source.commit -p build.config -p obs.list
+        cd release
+        sha256sum -c sdk.sha256
+        cmp public-key.pem ../keys/apk/public-key.pem
+        grep -Fxq "https://$OBS_BUCKET.$OBS_ENDPOINT/$prefix/packages.adb" obs.list
+
+    - name: Configure SDK(选择软件包和依赖)
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y build-essential clang flex bison gawk gettext libncurses-dev libssl-dev \
+          python3-setuptools python3-venv rsync swig unzip zlib1g-dev
+        mkdir openwrt
+        tar -xf release/*-sdk-*.tar.* --strip-components=1 -C openwrt
+        tar -xf release/package-sources.tar.zst -C openwrt
+        echo "OPENWRT_PATH=$PWD/openwrt" >> "$GITHUB_ENV"
+        cd openwrt
+        bash ../scripts/sdk-config.sh
+
+    - name: Build selected APKs(按需编译)
+      env:
+        APK_PRIVATE_KEY: ${{ secrets.OPENWRT_APK_PRIVATE_KEY }}
+      run: |
+        source scripts/apk-signing.sh
+        make IGNORE_PACKAGES= package/compile -j"$(nproc)" V=w || make IGNORE_PACKAGES= package/compile -j1 V=s
+        mkdir ../obs-feed
+        find bin -type f -name '*.apk' ! -name 'kernel-[0-9]*.apk' -exec ln -t ../obs-feed -- {} +
+
+        # 部分 kmod 即使被选中也可能因 SDK 中缺少 .ko 而跳过。
+        for pkg in $REQUESTED_PACKAGES; do
+          compgen -G "../obs-feed/$pkg-*.apk" >/dev/null || compgen -G "../obs-feed/$pkg[0-9]*.apk" >/dev/null || {
+            echo "::error::本次构建未生成 $pkg"
+            exit 1
+          }
+        done
+
+    - name: Restore published APKs(合并此前发布的软件包)
+      if: inputs.upload_obs
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        assets=$(gh release view "$FIRMWARE_TAG" --json assets --jq '.assets[].name')
+        if grep -Fxq Packages.tar.gz <<< "$assets"; then
+          gh release download "$FIRMWARE_TAG" -D release -p Packages.tar.gz
+          # 上次发布成功才只传本次产物，否则用完整离线包修复 OBS。
+          if curl -fsS --max-time 30 "$(cat release/obs.list)" -o release/current.adb &&
+             tar -xOf release/Packages.tar.gz ./packages.adb | cmp -s - release/current.adb; then
+            mkdir obs-delta
+            ln obs-feed/*.apk obs-delta/
+            echo "OBS_UPLOAD_DIR=obs-delta" >> "$GITHUB_ENV"
+          fi
+          tar -xzf release/Packages.tar.gz -C obs-feed --skip-old-files --wildcards './*.apk'
+        fi
+
+    - name: Verify and sign APK index(验证软件包并签名索引)
+      env:
+        APK_PRIVATE_KEY: ${{ secrets.OPENWRT_APK_PRIVATE_KEY }}
+      run: |
+        source scripts/apk-signing.sh
+        apk="$PWD/staging_dir/host/bin/apk"
+        cd ../obs-feed
+        "$apk" verify -q --keys-dir "$GITHUB_WORKSPACE/keys/apk" ./*.apk
+        "$apk" mkndx --keys-dir "$GITHUB_WORKSPACE/keys/apk" --sign "$key" --output packages.adb ./*.apk
+        "$apk" verify -q --keys-dir "$GITHUB_WORKSPACE/keys/apk" packages.adb
+        if [[ -d ../obs-delta ]]; then ln packages.adb ../obs-delta/; fi
+        tar -czf ../Packages.tar.gz ./*.apk ./packages.adb
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: packages-${{ inputs.release }}
+        path: Packages.tar.gz
+
+    - name: Update offline packages(更新同一固件的离线包)
+      if: inputs.upload_obs
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        if ! gh release upload "$FIRMWARE_TAG" Packages.tar.gz --clobber; then
+          # --clobber 可能在上传新文件前已删除旧文件。
+          if [[ -f release/Packages.tar.gz ]]; then
+            gh release upload "$FIRMWARE_TAG" release/Packages.tar.gz
+          fi
+          exit 1
+        fi
+
+    - name: Install Huawei Cloud OBS SDK
+      if: inputs.upload_obs
+      run: |
+        python3 -m venv "$RUNNER_TEMP/obs-venv"
+        "$RUNNER_TEMP/obs-venv/bin/python" -m pip install esdk-obs-python==3.26.6
+
+    - name: Publish signed APK feed to OBS
+      if: inputs.upload_obs
+      env:
+        OBS_AK: ${{ secrets.OBS_AK }}
+        OBS_SK: ${{ secrets.OBS_SK }}
+      run: '"$RUNNER_TEMP/obs-venv/bin/python" -I scripts/obs-feed.py'

@@ -8,8 +8,8 @@ from pathlib import Path
 def upload(client, bucket, prefix, directory):
     index = directory / "packages.adb"
     packages = sorted(directory.glob("*.apk"))
-    if not packages or not any(p.name.startswith("kmod-") for p in packages):
-        raise SystemExit("Missing APKs or kernel modules")
+    if not packages:
+        raise SystemExit("Missing APKs")
     for file in [index, *packages]:
         if file.is_symlink() or not file.is_file() or not file.stat().st_size:
             raise SystemExit(f"Invalid feed file: {file.name}")
@@ -41,7 +41,8 @@ def main():
     )
     try:
         client.context.check_hostname = True
-        upload(client, os.environ["OBS_BUCKET"], os.environ["OBS_PREFIX"], Path("obs-feed"))
+        directory = Path(os.environ.get("OBS_UPLOAD_DIR", "obs-feed"))
+        upload(client, os.environ["OBS_BUCKET"], os.environ["OBS_PREFIX"], directory)
     finally:
         client.close()
 
