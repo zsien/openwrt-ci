@@ -23,6 +23,8 @@ env:
 
 jobs:
   Build:
+    permissions:
+      contents: write
     # ImmortalWrt 的初始化脚本支持 Noble，尚未支持 Ubuntu 26.04。
     runs-on: ubuntu-24.04
 
