@@ -11,7 +11,8 @@ env:
   CONFIG_FILE: configs/ipq60xx-6.12-wifi.config
   DIY_SCRIPT: libwrt.sh
   CLASH_KERNEL: amd64
-  CACHE_TOOLCHAIN: true
+  CCACHE_MAXSIZE: 4G
+  CCACHE_COMPILERCHECK: content
   UPLOAD_BIN_DIR: false
   FIRMWARE_RELEASE: true
   FIRMWARE_TAG: IPQ60XX-6.12-WIFI
@@ -85,14 +86,6 @@ jobs:
         DEVICE_SUBTARGET=$(cat .config | grep CONFIG_TARGET_SUBTARGET | awk -F '"' '{print $2}')
         echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_ENV
 
-    - name: Cache Toolchain(缓存工具链)
-      if: env.CACHE_TOOLCHAIN == 'true'
-      uses: HiGarfield/cachewrtbuild@main
-      with:
-        ccache: false
-        mixkey: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
-        prefix: ${{ env.OPENWRT_PATH }}
-    
     - name: Install Feeds(安装feeds)
       run: |
         cd $OPENWRT_PATH
@@ -113,10 +106,11 @@ jobs:
         cd $OPENWRT_PATH
         $GITHUB_WORKSPACE/$DIY_SCRIPT
 
-    - name: Download DL Package(下载DL软件包)
+    - name: Finalize Configuration(确认编译配置)
       run: |
         cd $OPENWRT_PATH
         make defconfig
+        grep -qx 'CONFIG_CCACHE=y' .config || { echo "::error::CONFIG_CCACHE 未生效"; exit 1; }
         grep -qx 'CONFIG_ALL_KMODS=y' .config || { echo "::error::CONFIG_ALL_KMODS 未生效"; exit 1; }
         grep -qx 'CONFIG_SDK=y' .config || { echo "::error::CONFIG_SDK 未生效"; exit 1; }
         grep -qx 'CONFIG_USE_APK=y' .config || { echo "::error::APK 未启用"; exit 1; }
@@ -124,9 +118,55 @@ jobs:
         # LibWrt 25.12 默认只签索引，离线安装的 APK 也需要独立签名。
         sed -i 's|/bin/apk mkpkg |/bin/apk mkpkg --sign $(BUILD_KEY_APK_SEC) |' include/package-pack.mk
         grep -Fq 'apk mkpkg --sign $(BUILD_KEY_APK_SEC)' include/package-pack.mk
+        echo "LIBWRT_REV=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+    - name: Restore Toolchain(恢复主机工具和交叉工具链)
+      id: toolchain
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          openwrt/staging_dir/host
+          openwrt/staging_dir/toolchain-*
+        key: toolchain-v1-ubuntu24-${{ runner.arch }}-${{ env.LIBWRT_REV }}-${{ hashFiles('openwrt/.config') }}
+
+    - name: Download DL Package(下载DL软件包)
+      run: |
+        cd "$OPENWRT_PATH"
         make download -j8
         find dl -size -1024c -exec ls -l {} \;
         find dl -size -1024c -exec rm -f {} \;
+
+    - name: Restore ccache(恢复编译缓存)
+      id: ccache
+      uses: actions/cache/restore@v5
+      with:
+        path: openwrt/.ccache
+        key: ccache-v1-${{ runner.arch }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          ccache-v1-${{ runner.arch }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-
+
+    - name: Build Toolchain(编译工具链)
+      id: build_toolchain
+      run: |
+        cd "$OPENWRT_PATH"
+        toolchain_dir=$(make -s val.TOOLCHAIN_DIR)
+        stamp="$toolchain_dir/stamp/.toolchain_compile"
+        # 仅在源码版本和完整配置都匹配时，消除重新检出源码造成的时间戳变化。
+        if [[ "${{ steps.toolchain.outputs.cache-hit }}" == true ]]; then
+          touch -c staging_dir/host/stamp/.tools_compile_* "$stamp"
+          CCACHE_DIR="$PWD/.ccache" staging_dir/host/bin/ccache -z
+        fi
+        make -j"$(nproc)" V=w "$stamp" || make -j1 V=s "$stamp"
+        test -x staging_dir/host/bin/ccache
+
+    - name: Save Toolchain(提前保存工具链)
+      if: steps.toolchain.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: |
+          openwrt/staging_dir/host
+          openwrt/staging_dir/toolchain-*
+        key: ${{ steps.toolchain.outputs.cache-primary-key }}
 
     - name: Compile Firmware(开始编译固件)
       id: compile
@@ -161,6 +201,19 @@ jobs:
         echo "status=success" >> $GITHUB_OUTPUT
         echo "DATE=$(date +"%Y-%m-%d %H:%M:%S")" >> $GITHUB_ENV
         echo "FILE_DATE=$(date +"%Y.%m.%d")" >> $GITHUB_ENV
+
+    - name: Show ccache Statistics(显示编译缓存命中率)
+      if: "!cancelled() && steps.build_toolchain.outcome == 'success'"
+      run: |
+        cd "$OPENWRT_PATH"
+        CCACHE_DIR="$PWD/.ccache" staging_dir/host/bin/ccache -s
+
+    - name: Save ccache(编译失败时也保存缓存)
+      if: "!cancelled() && steps.ccache.outputs.cache-primary-key != '' && steps.build_toolchain.outcome != 'skipped'"
+      uses: actions/cache/save@v5
+      with:
+        path: openwrt/.ccache
+        key: ${{ steps.ccache.outputs.cache-primary-key }}
 
     - name: Check Space Usage(检查空间使用情况)
       if: (!cancelled())
