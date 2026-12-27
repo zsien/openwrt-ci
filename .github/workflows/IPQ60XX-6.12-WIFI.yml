@@ -21,6 +21,10 @@ env:
   OBS_PREFIX: openwrt/ipq60xx/${{ github.run_id }}-${{ github.run_attempt }}
   TZ: Asia/Shanghai
 
+concurrency:
+  group: ipq60xx-packages-IPQ60XX-6.12-WIFI-${{ github.run_id }}-${{ github.run_attempt }}
+  cancel-in-progress: false
+
 jobs:
   Build:
     permissions:
@@ -242,7 +246,7 @@ jobs:
           **This is OpenWrt Firmware for ${{ env.FIRMWARE_TAG }}**
           ### 📒 固件信息(WIFI)
           - 京东云 RE-CS-02 和 RE-SS-01，内核 6.12，支持 WiFi 和有线 NSS
-          - [本次构建的 APK 软件源](${{ env.FEED_URL }}) 已写入 `/etc/apk/repositories.d/obs.list`，运行 `IPQ60XX-Packages` 并上传后可用。
+          - [本次构建的 APK 软件源](${{ env.FEED_URL }}) 已写入 `/etc/apk/repositories.d/obs.list`，固件发布后自动上传本次已生成的内核模块及依赖。
           - 全新刷机或恢复出厂后 WiFi 默认关闭。请通过 LAN 口登录 LuCI，为各频段设置加密和密码后再启用。保留配置升级沿用原无线设置。
           - 💻 这是 ${{ env.FIRMWARE_TAG }} 平台使用的 OpenWrt 固件
           - ⚽ 固件源码: ${{ env.REPO_URL }}
@@ -253,6 +257,18 @@ jobs:
           - 固件内核版本：${{ env.VERSION_KERNEL }}
           - 固件编译前最后一次➦[主源码](${{ env.REPO_URL }})更新记录
           - ${{ env.VERSION_INFO }}
+
+    - name: Collect built kernel modules(收集已生成的内核模块和依赖)
+      run: |
+        cd "$OPENWRT_PATH"
+        python3 ../scripts/collect-kmods.py
+
+    - uses: ./.github/actions/publish-apk
+      with:
+        publish: ${{ env.FIRMWARE_RELEASE == 'true' }}
+        signing-key: ${{ secrets.OPENWRT_APK_PRIVATE_KEY }}
+        obs-ak: ${{ secrets.OBS_AK }}
+        obs-sk: ${{ secrets.OBS_SK }}
 
     - name: Show ccache Statistics(显示编译缓存命中率)
       if: "!cancelled() && steps.build_toolchain.outcome == 'success'"

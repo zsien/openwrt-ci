@@ -16,11 +16,13 @@
 
 `IPQ60XX-6.12-WIFI` 使用 GitHub Actions Secrets 中的 `OPENWRT_APK_PRIVATE_KEY` 签名，使用 `OBS_AK` 和 `OBS_SK` 上传到华为云 OBS 北京四的 `zs-openwrt-ci` 桶。
 
-1. 定时构建或手动运行 `IPQ60XX-6.12-WIFI`，发布两台设备的固件、SDK、公钥、构建配置、源码版本和软件包源码快照。每次构建使用独立的 Release 标签 `IPQ60XX-6.12-WIFI-<run_id>-<run_attempt>`。
+1. 定时构建或手动运行 `IPQ60XX-6.12-WIFI`，发布两台设备的固件、SDK、公钥、构建配置、源码版本和软件包源码快照。固件发布后，自动收集本次已生成的 `kmod-*.apk` 和已编译的依赖，生成 `Packages.tar.gz` 并上传签名软件源到 OBS。软件源发布失败时仍可下载固件。每次构建使用独立的 Release 标签 `IPQ60XX-6.12-WIFI-<run_id>-<run_attempt>`。
 2. 需要安装软件时，在 Actions 中选择 `IPQ60XX-Packages` → Run workflow。填写完整的固件 Release 标签和空格分隔的包名，例如 `wireguard-tools kmod-wireguard luci-app-sqm`。仅支持含 `sdk.sha256` 和 `package-sources.tar.zst` 的新 Release。
 3. 保持 `upload_obs` 开启会合并该 Release 已有的 `Packages.tar.gz`、重新签名索引、更新离线包并发布 OBS。请保留这个离线包，后续补编要用它。关闭时只提供本次构建的 Actions Artifact，不修改 Release 和 OBS。
 
-SDK 使用固件构建时的包定义、补丁和内核模块。它会编译所选包及依赖，部分包还需从上游下载源码。若内核缺少所需功能或模块，可能需要重编固件。首次发布软件包前，固件中预置的 OBS 地址还没有可用索引。
+要给尚未发布内核模块的旧版本补包，可以在 `IPQ60XX-Packages` 的 `packages` 中单独填写 `@kmods`。工作流会用原始 `build.config` 和 SDK 打包 `kernel/linux` 提供的模块及可用依赖，不会重编固件。第三方驱动仍需按包名补编。
+
+SDK 使用固件构建时的包定义、补丁和内核模块。它会编译所选包及依赖，部分包还需从上游下载源码。若内核缺少所需功能或模块，可能需要重编固件。
 
 两台设备共用一个签名索引，路径为 `openwrt/ipq60xx/<run_id>-<run_attempt>/packages.adb`。先上传 APK，再上传索引。OBS 现有索引与上一份离线包一致时只上传本次产物，否则重新上传合并后的全部 APK。上传账号只需该前缀的 `PutObject` 权限。请通过[桶策略](https://support.huaweicloud.com/perms-cfg-obs/obs_40_0004.html)允许匿名读取该前缀下的对象（`GetObject`），无需开放列桶或匿名写入权限。仍在使用的固件需要保留对应目录。
 

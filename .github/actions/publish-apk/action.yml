@@ -1,0 +1,64 @@
+name: Publish signed APK feed
+description: 验证 APK、签名索引并发布离线包和 OBS 软件源
+inputs:
+  signing-key:
+    description: APK signing key
+    required: true
+  publish:
+    description: Update the matching Release and OBS
+    required: true
+  obs-ak:
+    description: OBS access key
+  obs-sk:
+    description: OBS secret key
+runs:
+  using: composite
+  steps:
+    - name: Verify and sign APK index(验证软件包并签名索引)
+      env:
+        APK_PRIVATE_KEY: ${{ inputs.signing-key }}
+      shell: bash
+      run: |
+        source scripts/apk-signing.sh
+        apk="$PWD/staging_dir/host/bin/apk"
+        cd ../obs-feed
+        "$apk" verify -q --keys-dir "$GITHUB_WORKSPACE/keys/apk" ./*.apk
+        "$apk" mkndx --keys-dir "$GITHUB_WORKSPACE/keys/apk" --sign "$key" --output packages.adb ./*.apk
+        "$apk" verify -q --keys-dir "$GITHUB_WORKSPACE/keys/apk" packages.adb
+        if [[ -d ../obs-delta ]]; then ln packages.adb ../obs-delta/; fi
+        tar -czf ../Packages.tar.gz ./*.apk ./packages.adb
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: packages-${{ env.FIRMWARE_TAG }}
+        path: Packages.tar.gz
+
+    - name: Update offline packages(更新同一固件的离线包)
+      if: inputs.publish == 'true'
+      env:
+        GH_REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: |
+        if ! gh release upload "$FIRMWARE_TAG" Packages.tar.gz --clobber; then
+          # --clobber 可能在上传新文件前已删除旧文件。
+          if [[ -f release/Packages.tar.gz ]]; then
+            gh release upload "$FIRMWARE_TAG" release/Packages.tar.gz
+          fi
+          exit 1
+        fi
+
+    - name: Install Huawei Cloud OBS SDK
+      if: inputs.publish == 'true'
+      shell: bash
+      run: |
+        python3 -m venv "$RUNNER_TEMP/obs-venv"
+        "$RUNNER_TEMP/obs-venv/bin/python" -m pip install esdk-obs-python==3.26.6
+
+    - name: Publish signed APK feed to OBS
+      if: inputs.publish == 'true'
+      env:
+        OBS_AK: ${{ inputs.obs-ak }}
+        OBS_SK: ${{ inputs.obs-sk }}
+      shell: bash
+      run: '"$RUNNER_TEMP/obs-venv/bin/python" -I scripts/obs-feed.py'

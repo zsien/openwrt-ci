@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       packages:
-        description: 软件包名，用空格分隔（例如 sing-box vlmcsd luci-app-sqm）
+        description: 空格分隔的包名，或单独填写 @kmods 补发 SDK 内核模块
         required: true
         type: string
       upload_obs:
@@ -24,6 +24,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  GH_REPO: ${{ github.repository }}
   FIRMWARE_TAG: ${{ inputs.release }}
   REQUESTED_PACKAGES: ${{ inputs.packages }}
   OBS_BUCKET: zs-openwrt-ci
@@ -60,13 +61,24 @@ jobs:
         tar -xf release/package-sources.tar.zst -C openwrt
         echo "OPENWRT_PATH=$PWD/openwrt" >> "$GITHUB_ENV"
         cd openwrt
-        bash ../scripts/sdk-config.sh
+        if [[ "$REQUESTED_PACKAGES" == @kmods ]]; then
+          cp ../release/build.config .config
+          make IGNORE_PACKAGES= defconfig
+        else
+          bash ../scripts/sdk-config.sh
+        fi
 
     - name: Build selected APKs(按需编译)
       env:
         APK_PRIVATE_KEY: ${{ secrets.OPENWRT_APK_PRIVATE_KEY }}
       run: |
         source scripts/apk-signing.sh
+        if [[ "$REQUESTED_PACKAGES" == @kmods ]]; then
+          # SDK 已带内核 .ko，仅打包 kernel/linux 及其依赖，不编译第三方驱动。
+          make IGNORE_PACKAGES= package/kernel/linux/compile -j"$(nproc)" V=w
+          python3 ../scripts/collect-kmods.py
+          exit 0
+        fi
         make IGNORE_PACKAGES= package/compile -j"$(nproc)" V=w || make IGNORE_PACKAGES= package/compile -j1 V=s
         mkdir ../obs-feed
         find bin -type f -name '*.apk' ! -name 'kernel-[0-9]*.apk' -exec ln -t ../obs-feed -- {} +
@@ -97,46 +109,9 @@ jobs:
           tar -xzf release/Packages.tar.gz -C obs-feed --skip-old-files --wildcards './*.apk'
         fi
 
-    - name: Verify and sign APK index(验证软件包并签名索引)
-      env:
-        APK_PRIVATE_KEY: ${{ secrets.OPENWRT_APK_PRIVATE_KEY }}
-      run: |
-        source scripts/apk-signing.sh
-        apk="$PWD/staging_dir/host/bin/apk"
-        cd ../obs-feed
-        "$apk" verify -q --keys-dir "$GITHUB_WORKSPACE/keys/apk" ./*.apk
-        "$apk" mkndx --keys-dir "$GITHUB_WORKSPACE/keys/apk" --sign "$key" --output packages.adb ./*.apk
-        "$apk" verify -q --keys-dir "$GITHUB_WORKSPACE/keys/apk" packages.adb
-        if [[ -d ../obs-delta ]]; then ln packages.adb ../obs-delta/; fi
-        tar -czf ../Packages.tar.gz ./*.apk ./packages.adb
-
-    - uses: actions/upload-artifact@v4
+    - uses: ./.github/actions/publish-apk
       with:
-        name: packages-${{ inputs.release }}
-        path: Packages.tar.gz
-
-    - name: Update offline packages(更新同一固件的离线包)
-      if: inputs.upload_obs
-      env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: |
-        if ! gh release upload "$FIRMWARE_TAG" Packages.tar.gz --clobber; then
-          # --clobber 可能在上传新文件前已删除旧文件。
-          if [[ -f release/Packages.tar.gz ]]; then
-            gh release upload "$FIRMWARE_TAG" release/Packages.tar.gz
-          fi
-          exit 1
-        fi
-
-    - name: Install Huawei Cloud OBS SDK
-      if: inputs.upload_obs
-      run: |
-        python3 -m venv "$RUNNER_TEMP/obs-venv"
-        "$RUNNER_TEMP/obs-venv/bin/python" -m pip install esdk-obs-python==3.26.6
-
-    - name: Publish signed APK feed to OBS
-      if: inputs.upload_obs
-      env:
-        OBS_AK: ${{ secrets.OBS_AK }}
-        OBS_SK: ${{ secrets.OBS_SK }}
-      run: '"$RUNNER_TEMP/obs-venv/bin/python" -I scripts/obs-feed.py'
+        publish: ${{ inputs.upload_obs }}
+        signing-key: ${{ secrets.OPENWRT_APK_PRIVATE_KEY }}
+        obs-ak: ${{ secrets.OBS_AK }}
+        obs-sk: ${{ secrets.OBS_SK }}
