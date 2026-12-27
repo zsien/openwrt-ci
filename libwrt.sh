@@ -1,6 +1,12 @@
 #!/bin/sh
 set -e
 
+# backports 6.18 的 napi_dev 已是指针，NSS 补丁的 SDIO 和 AHB 调用仍多取了一次地址。
+ath10k_patch=package/kernel/mac80211/patches/nss/ath10k/999-800-ath10k-Add-threaded-napi.patch
+if [ -f "$ath10k_patch" ]; then
+    sed -i 's/dev_set_threaded(&ar->napi_dev, true)/dev_set_threaded(ar->napi_dev, true)/g' "$ath10k_patch"
+fi
+
 # 新生成的无线接入点默认关闭，保留用户已有的无线配置。
 wifi_config=package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
 sed -i "s/^set \${si}\\.disabled='0'$/set \${si}.disabled='1'/" "$wifi_config"
