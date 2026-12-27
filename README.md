@@ -17,8 +17,9 @@
 `IPQ60XX-6.12-WIFI` 使用 GitHub Actions Secrets 中的 `OPENWRT_APK_PRIVATE_KEY` 签名，使用 `OBS_AK` 和 `OBS_SK` 上传到华为云 OBS 北京四的 `zs-openwrt-ci` 桶。
 
 1. 定时构建或手动运行 `IPQ60XX-6.12-WIFI`，发布两台设备的固件、SDK、公钥、构建配置、源码版本和软件包源码快照。固件发布后，自动收集本次已生成的 `kmod-*.apk` 和已编译的依赖，生成 `Packages.tar.gz` 并上传签名软件源到 OBS。软件源发布失败时仍可下载固件。每次构建使用独立的 Release 标签 `IPQ60XX-6.12-WIFI-<run_id>-<run_attempt>`。
-2. 需要安装软件时，在 Actions 中选择 `IPQ60XX-Packages` → Run workflow。填写完整的固件 Release 标签和空格分隔的包名，例如 `wireguard-tools kmod-wireguard luci-app-sqm`。仅支持含 `sdk.sha256` 和 `package-sources.tar.zst` 的新 Release。
-3. 保持 `upload_obs` 开启会合并该 Release 已有的 `Packages.tar.gz`、重新签名索引、更新离线包并发布 OBS。请保留这个离线包，后续补编要用它。关闭时只提供本次构建的 Actions Artifact，不修改 Release 和 OBS。
+2. 如果只需重传 OBS，在 `IPQ60XX-Packages` 中填写完整的 Release 标签，留空 `packages` 并勾选 `upload_obs`。工作流会校验该版本的 `Packages.tar.gz` 和软件源地址，全量重传原有 APK 和签名索引，跳过 SDK、编译和重新签名，不修改 Release。
+3. 需要安装软件时，在 Actions 中选择 `IPQ60XX-Packages` → Run workflow。填写完整的固件 Release 标签和空格分隔的包名，例如 `wireguard-tools kmod-wireguard luci-app-sqm`。仅支持含 `sdk.sha256` 和 `package-sources.tar.zst` 的新 Release。
+4. 补编时保持 `upload_obs` 开启会合并该 Release 已有的 `Packages.tar.gz`、重新签名索引、更新离线包并发布 OBS。请保留这个离线包，后续补编要用它。关闭时只提供本次构建的 Actions Artifact，不修改 Release 和 OBS。
 
 要给尚未发布内核模块的旧版本补包，可以在 `IPQ60XX-Packages` 的 `packages` 中单独填写 `@kmods`。工作流会用原始 `build.config` 和 SDK 打包 `kernel/linux` 提供的模块及可用依赖，不会重编固件。第三方驱动仍需按包名补编。
 

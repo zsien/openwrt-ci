@@ -8,11 +8,11 @@ on:
         required: true
         type: string
       packages:
-        description: 空格分隔的包名，或单独填写 @kmods 补发 SDK 内核模块
-        required: true
+        description: 留空重传已有离线包，或填写空格分隔的包名、@kmods
+        required: false
         type: string
       upload_obs:
-        description: 合并到该固件的 Release 离线包并发布到 OBS
+        description: 发布到 OBS（留空重传时需勾选）
         type: boolean
         default: true
 
@@ -36,22 +36,50 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    - name: Download matching SDK and sources(下载指定版本的 SDK 和包源码)
+    - name: Prepare release(选择重传或补编)
+      id: prepare
       env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        UPLOAD_OBS: ${{ inputs.upload_obs }}
       run: |
         [[ "$FIRMWARE_TAG" =~ ^IPQ60XX-6\.12-WIFI-([0-9]+-[0-9]+)$ ]] || exit 1
         prefix="openwrt/ipq60xx/${BASH_REMATCH[1]}"
         echo "OBS_PREFIX=$prefix" >> "$GITHUB_ENV"
+        if [[ -z "${REQUESTED_PACKAGES//[[:space:]]/}" ]]; then
+          [[ "$UPLOAD_OBS" == true ]] || { echo "::error::留空重传需要勾选 upload_obs"; exit 1; }
+          echo "reupload=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Download signed feed(下载已有离线包和索引)
+      if: steps.prepare.outputs.reupload == 'true'
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        digest=$(gh api "repos/$GH_REPO/releases/tags/$FIRMWARE_TAG" --jq '.assets[] | select(.name=="Packages.tar.gz") | .digest')
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+          echo "::error::该 Release 缺少 Packages.tar.gz 或 SHA-256 校验值"
+          exit 1
+        }
+        gh release download "$FIRMWARE_TAG" -p Packages.tar.gz -p obs.list
+        grep -Fxq "https://$OBS_BUCKET.$OBS_ENDPOINT/$OBS_PREFIX/packages.adb" obs.list
+        echo "${digest#sha256:}  Packages.tar.gz" | sha256sum -c -
+        mkdir obs-feed
+        python3 -m tarfile --filter data -e Packages.tar.gz obs-feed
+
+    - name: Download matching SDK and sources(下载指定版本的 SDK 和包源码)
+      if: steps.prepare.outputs.reupload != 'true'
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
         mkdir release
         gh release download "$FIRMWARE_TAG" -D release -p '*-sdk-*.tar.*' -p package-sources.tar.zst \
           -p sdk.sha256 -p public-key.pem -p feeds.lock -p source.commit -p build.config -p obs.list
         cd release
         sha256sum -c sdk.sha256
         cmp public-key.pem ../keys/apk/public-key.pem
-        grep -Fxq "https://$OBS_BUCKET.$OBS_ENDPOINT/$prefix/packages.adb" obs.list
+        grep -Fxq "https://$OBS_BUCKET.$OBS_ENDPOINT/$OBS_PREFIX/packages.adb" obs.list
 
     - name: Configure SDK(选择软件包和依赖)
+      if: steps.prepare.outputs.reupload != 'true'
       run: |
         sudo apt-get update -qq
         sudo apt-get install -y build-essential clang flex bison gawk gettext libncurses-dev libssl-dev \
@@ -69,6 +97,7 @@ jobs:
         fi
 
     - name: Build selected APKs(按需编译)
+      if: steps.prepare.outputs.reupload != 'true'
       env:
         APK_PRIVATE_KEY: ${{ secrets.OPENWRT_APK_PRIVATE_KEY }}
       run: |
@@ -92,7 +121,7 @@ jobs:
         done
 
     - name: Restore published APKs(合并此前发布的软件包)
-      if: inputs.upload_obs
+      if: inputs.upload_obs && steps.prepare.outputs.reupload != 'true'
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
@@ -110,8 +139,15 @@ jobs:
         fi
 
     - uses: ./.github/actions/publish-apk
+      if: steps.prepare.outputs.reupload != 'true'
       with:
         publish: ${{ inputs.upload_obs }}
         signing-key: ${{ secrets.OPENWRT_APK_PRIVATE_KEY }}
+        obs-ak: ${{ secrets.OBS_AK }}
+        obs-sk: ${{ secrets.OBS_SK }}
+
+    - uses: ./.github/actions/upload-obs
+      if: steps.prepare.outputs.reupload == 'true'
+      with:
         obs-ak: ${{ secrets.OBS_AK }}
         obs-sk: ${{ secrets.OBS_SK }}

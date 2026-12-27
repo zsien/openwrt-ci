@@ -1,0 +1,24 @@
+name: Upload APK feed to OBS
+description: 上传 APK，全部成功后再上传签名索引
+inputs:
+  obs-ak:
+    description: OBS access key
+    required: true
+  obs-sk:
+    description: OBS secret key
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Huawei Cloud OBS SDK
+      shell: bash
+      run: |
+        python3 -m venv "$RUNNER_TEMP/obs-venv"
+        "$RUNNER_TEMP/obs-venv/bin/python" -m pip install esdk-obs-python==3.26.6
+
+    - name: Publish signed APK feed to OBS
+      env:
+        OBS_AK: ${{ inputs.obs-ak }}
+        OBS_SK: ${{ inputs.obs-sk }}
+      shell: bash
+      run: '"$RUNNER_TEMP/obs-venv/bin/python" -I scripts/obs-feed.py'

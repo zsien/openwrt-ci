@@ -48,17 +48,8 @@ runs:
           exit 1
         fi
 
-    - name: Install Huawei Cloud OBS SDK
+    - uses: ./.github/actions/upload-obs
       if: inputs.publish == 'true'
-      shell: bash
-      run: |
-        python3 -m venv "$RUNNER_TEMP/obs-venv"
-        "$RUNNER_TEMP/obs-venv/bin/python" -m pip install esdk-obs-python==3.26.6
-
-    - name: Publish signed APK feed to OBS
-      if: inputs.publish == 'true'
-      env:
-        OBS_AK: ${{ inputs.obs-ak }}
-        OBS_SK: ${{ inputs.obs-sk }}
-      shell: bash
-      run: '"$RUNNER_TEMP/obs-venv/bin/python" -I scripts/obs-feed.py'
+      with:
+        obs-ak: ${{ inputs.obs-ak }}
+        obs-sk: ${{ inputs.obs-sk }}
