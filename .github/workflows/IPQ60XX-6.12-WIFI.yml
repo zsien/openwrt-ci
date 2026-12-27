@@ -147,7 +147,7 @@ jobs:
         ln -s "$key" private-key.pem
         trap 'rm -f private-key.pem "$key"' EXIT
         echo -e "$(nproc) thread compile"
-        make -j$(nproc) || make -j1 || make -j1 V=s
+        make -j"$(nproc)" V=w || make -j1 V=s
         test -s bin/targets/*/*/packages/packages.adb
         find bin/targets bin/packages -type f \( -name '*.apk' -o -name packages.adb \) \
           -exec staging_dir/host/bin/apk verify -q --keys-dir "$GITHUB_WORKSPACE/keys/apk" {} +
