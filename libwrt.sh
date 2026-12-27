@@ -1,6 +1,12 @@
 #!/bin/sh
 set -e
 
+# 仅对已验证的 OpenAppFilter 版本应用内核编译兼容补丁。
+oaf=feeds/packages/net/open-app-filter
+if grep -q '^PKG_SOURCE_VERSION:=569f93bfd56afc3ae8c21f13fc973926ff6629a5$' "$oaf/Makefile"; then
+    install -Dm644 "$GITHUB_WORKSPACE/scripts/010-oaf-linux-6.12.patch" "$oaf/patches/010-oaf-linux-6.12.patch"
+fi
+
 # backports 6.18 的 napi_dev 已是指针，NSS 补丁的 SDIO 和 AHB 调用仍多取了一次地址。
 ath10k_patch=package/kernel/mac80211/patches/nss/ath10k/999-800-ath10k-Add-threaded-napi.patch
 if [ -f "$ath10k_patch" ]; then

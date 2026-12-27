@@ -1,0 +1,16 @@
+--- a/oaf/src/Makefile
++++ b/oaf/src/Makefile
+@@ -0,0 +1,5 @@
++ccflags-y += -Wno-error=missing-prototypes -Wno-error=unused-variable
++CFLAGS_af_utils.o += -Wno-error=implicit-fallthrough
++CFLAGS_cJSON.o += -Wno-error=implicit-fallthrough
++CFLAGS_regexp.o += -Wno-error=missing-braces -Wno-error=parentheses
++
+--- a/oaf/src/app_filter.c
++++ b/oaf/src/app_filter.c
+@@ -423 +423 @@
+-				printk("error, feature len error %d\n", p - len);
++				printk("error, feature len error %td\n", p - begin);
+@@ -436 +436 @@
+-			printk("error, feature len error %d\n", p - len);
++			printk("error, feature len error %td\n", p - begin);
